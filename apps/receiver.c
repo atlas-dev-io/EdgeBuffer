@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <unistd.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -44,13 +45,33 @@ main(int argc, const char *argv[])
   int connect_fd = accept(sockfd, (struct sockaddr *) &client, &client_len);
   char buf[128] = {0};
 
-  // The server begins receiving dataIMEI 1 、IMEI2、MEID
+  // The server begins receiving data
   while (1)
   {
-   read(connect_fd,buf,sizeof(buf));
-                printf("recv from [%s],data is = %s\n", inet_ntoa(client.sin_addr) ,buf);
-                bzero(buf,sizeof(buf));
+    ssize_t n = read(connect_fd, buf, sizeof(buf) - 1);
+
+    if (n > 0)
+    {
+      // Data read successfully
+      printf("recv from [%s], data is [%s]\n ", inet_ntoa(client.sin_addr), buf);
+      bzero(buf, sizeof(buf));
+    }
+    else if(n == 0)
+    {
+      // The remote end actively closed the connection
+      printf("Client [%s] disconnected\n", inet_ntoa(client.sin_addr));
+      break;
+    }
+    else 
+    {
+      // Read error
+      perror("read error");
+      break;
+    }
   }
+
+  close(connect_fd);
+  close(sockfd);
 
   return 0;
 }

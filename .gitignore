@@ -1,0 +1,8 @@
+build/
+*.o
+
+compile_commands.json
+.cache/
+
+data/
+edgebuffer_cache/
