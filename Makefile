@@ -10,10 +10,10 @@ all: build/sender build/receiver
 build:
 	mkdir -p build
 
-build/sender: apps/sender.c src/cache.c $(HDRS) | build
+build/sender: apps/sender.c src/cache.c src/network.c $(HDRS) | build
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
-build/receiver: apps/receiver.c $(HDRS) | build
+build/receiver: apps/receiver.c src/network.c $(HDRS) | build
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
 
 build/test_cache: test/unit/test_cache.c src/cache.c $(HDRS) | build
