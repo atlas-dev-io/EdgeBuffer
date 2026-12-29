@@ -3,7 +3,9 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -39,6 +41,23 @@ set_fd_cloexec(int fd)
 }
 
 
+/*
+ * 清除 O_NONBLOCK，把非阻塞 socket 恢复成阻塞模式。
+ * 注意：O_NONBLOCK 属于文件状态标志，必须用 F_GETFL / F_SETFL（不能写成 F_GETFD）。
+ */
+static
+int
+clear_fd_nonblock(int fd)
+{
+  int flags = fcntl(fd, F_GETFL);
+  if (flags < 0)
+  {
+    return -1;
+  }
+  return fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+}
+
+
 /************************************Publicly exposed interface*******************************************/
 
 
@@ -65,7 +84,7 @@ net_listen(net_listener_t *listener,
            uint16_t port,
            int backlog)
 {
-  if (listener == NULL || port == 0)
+  if (listener == NULL)
   {
     return NET_ERR_INVAL;
   }
@@ -127,8 +146,31 @@ net_listen(net_listener_t *listener,
     return NET_ERR_SYS;
   }
 
+  /*
+   * 如果调用方传了 port == 0，说明是让内核随机分配临时端口；
+   * 必须用 getsockname() 把内核实际绑定的端口查出来，否则 listener->port 一直是 0。
+   */
+  uint16_t actual_port = port;
+  if(actual_port == 0)
+  {
+    struct sockaddr_in bound_addr;
+    memset(&bound_addr, 0, sizeof(bound_addr));
+    socklen_t bound_len = sizeof(bound_addr);
+
+    if(getsockname(listen_socket_fd,
+                   (struct sockaddr *)&bound_addr,
+                   &bound_len) != 0)
+    {
+      close_preserve_errno(listen_socket_fd);
+      return NET_ERR_SYS;
+    }
+
+    actual_port = ntohs(bound_addr.sin_port);
+  }
+
+
   listener->fd = listen_socket_fd;
-  listener->port = port;
+  listener->port = actual_port;
 
   return NET_OK;
 }
@@ -219,7 +261,8 @@ net_listener_close(net_listener_t *listener)
 net_status_t
 net_connect(net_conn_t *conn,
             const char *server_ip,
-            uint16_t port)
+            uint16_t port,
+            uint32_t timeout_ms)
 {
   if (conn == NULL ||
       server_ip == NULL ||
@@ -241,25 +284,102 @@ net_connect(net_conn_t *conn,
 
   dest_addr.sin_port = htons(port);
 
+   /*
+   * 1. 申请套接字：
+   *    - 始终开启 SOCK_CLOEXEC 防子进程泄漏；
+   *    - 仅当需要超时控制（timeout_ms > 0）时额外开启 SOCK_NONBLOCK，省去一次 fcntl 调用。
+   */
+  int sock_type = SOCK_STREAM | SOCK_CLOEXEC;
+  if(timeout_ms > 0)
+  {
+    sock_type |= SOCK_NONBLOCK;
+  }
+
   int client_fd = socket(AF_INET,
-                         SOCK_STREAM | SOCK_CLOEXEC,
+                         sock_type,
                          0);
   if (client_fd < 0)
   {
     return NET_ERR_SYS;
   }
+  
+    /* 2. 发起建连 */
+  int rc = connect(client_fd,
+                   (const struct sockaddr *)&dest_addr,
+                   sizeof(dest_addr));
 
-  if (connect(client_fd,
-              (const struct sockaddr *)&dest_addr,
-              sizeof(dest_addr)) != 0)
+  if(rc != 0)
   {
-    close_preserve_errno(client_fd);
-
-    if (errno == EINTR)
+    /*
+     * 情况 A：阻塞模式直接失败，或者非阻塞模式下立刻报出硬错误（如 ENETUNREACH）。
+     * 注意：无论哪种模式，connect() 遇 EINTR 都不能在同一个 fd 上重试，必须关掉返回 NET_ERR_INTR。
+     */
+    if(timeout_ms == 0 || errno != EINPROGRESS)
     {
-      return NET_ERR_INTR;
+      close_preserve_errno(client_fd);
+      return (errno == EINTR) ? NET_ERR_INTR : NET_ERR_SYS;
     }
 
+    /*
+     * 情况 B：errno == EINPROGRESS，三次握手正在后台进行，交给 poll() 限时等待。
+     * 防溢出保护：poll() 的超时参数是有符号 int，负数代表永久阻塞，必须钳位到 INT_MAX。
+     */
+    struct pollfd pfd ={
+      .fd = client_fd,
+      .events = POLLOUT,
+      .revents = 0
+    };
+
+    int poll_ms = (timeout_ms > (uint32_t)INT_MAX) ? INT_MAX : (int)timeout_ms;
+    int prc = poll(&pfd, 1, poll_ms);
+
+    if (prc < 0)
+    {
+      close_preserve_errno(client_fd);
+      return (errno == EINTR) ? NET_ERR_INTR : NET_ERR_SYS;
+    }
+    else if (prc == 0)
+    {
+      /* 超时了！poll 返回 0 不会设 errno，先关句柄再显式赋 ETIMEDOUT */
+      close(client_fd);
+      errno = ETIMEDOUT;
+      return NET_ERR_TIMEOUT;
+    }
+
+    /*
+     * 3. 关键验尸步骤：
+     *    非阻塞建连成功和失败都会让 poll() 返回 > 0，
+     *    必须通过 getsockopt(SO_ERROR) 从内核取回真正的握手结果。
+     */
+    int so_err = 0;
+    socklen_t so_len = sizeof(so_err);
+    if(getsockopt(client_fd,
+                  SOL_SOCKET,
+                  SO_ERROR,
+                  &so_err,
+                  &so_len) != 0)
+    {
+      close_preserve_errno(client_fd);
+      return NET_ERR_SYS;
+    }
+
+    if(so_err != 0)
+    {
+      /* 真实死因（如 ECONNREFUSED）在 so_err 里，先关句柄再回填 errno 供上层打印 */
+      close(client_fd);
+      errno = so_err;
+      return NET_ERR_SYS;
+    }
+  }
+
+  /*
+   * 4. 恢复阻塞模式：
+   *    必须放在 if (rc != 0) 外面！因为本机 127.0.0.1 建连常常瞬间返回 rc == 0，
+   *    如果不在这里统一清掉 O_NONBLOCK，后续的 net_send_all / net_recv_exact 全会失效。
+   */
+  if (timeout_ms > 0 && clear_fd_nonblock(client_fd) != 0)
+  {
+    close_preserve_errno(client_fd);
     return NET_ERR_SYS;
   }
 

@@ -99,11 +99,15 @@ void net_listener_close(net_listener_t *listener);
 /*
  * 客户端发起 TCP 连接。
  * 前置条件：调用前需保证 conn 未处于打开状态（若已打开请先 net_conn_close）。
- * 内部校验 server_ip 合法性（inet_pton）与端口范围（1..65535），并设 FD_CLOEXEC。
+ * 参数 timeout_ms：
+ *   - 传 0：使用传统阻塞建连（依赖内核默认 SYN 重传超时）
+ *   - 传正数：使用非阻塞 connect + poll 实现毫秒级建连超时，超时返回 NET_ERR_TIMEOUT（errno = ETIMEDOUT）
+ * 成功返回后，conn->fd 保证已恢复为阻塞模式且已设置 FD_CLOEXEC。
  */
 net_status_t net_connect(net_conn_t *conn,
                          const char *server_ip,
-                         uint16_t port);
+                         uint16_t port,
+                         uint32_t timeout_ms);
 
 /*
  * 为已建立的连接设置收发超时（单位：毫秒）。
