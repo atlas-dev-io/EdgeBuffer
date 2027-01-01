@@ -68,6 +68,8 @@ const char *net_status_str(net_status_t status);
  * 前置条件：调用前需保证 listener 未处于打开状态（若已打开请先 net_listener_close），
  *           否则内部重置结构体会导致旧 fd 静默泄漏。
  * bind_ip 传 NULL 或 "" 表示监听本机所有网卡（INADDR_ANY）。
+ * port 传 0 时由内核自动分配空闲临时端口，成功后实际端口号会回填到 listener->port（便于单元测试）。
+ *
  * 内部必须保证：
  *   1. 开启 SO_REUSEADDR（防重启时 TIME_WAIT 触发 EADDRINUSE）
  *   2. 设置 FD_CLOEXEC（防子进程继承泄漏）

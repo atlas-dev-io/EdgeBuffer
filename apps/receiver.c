@@ -1,4 +1,3 @@
-#include <stddef.h>
 #define _POSIX_C_SOURCE 200809L
 
 
@@ -9,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
 
 #include "network.h"
 
@@ -226,7 +227,7 @@ main(int argc, const char *argv[])
                                port,
                                LISTEN_BACKLOG);
 
-  if(st == NET_OK)
+  if(st != NET_OK)
   {
     fprintf(stderr,
             "[ERR] net_listen(port=%u) failed (%s): %s\n",
@@ -239,6 +240,8 @@ main(int argc, const char *argv[])
   printf("[MAIN] EdgeBuffer receiver listening on 0.0.0.0:%u ...\n",
          (unsigned int)listener.port);
   fflush(stdout);
+  
+  int exit_code = EXIT_SUCCESS;
 
   /*
    * 常驻接入主循环：
@@ -269,15 +272,37 @@ main(int argc, const char *argv[])
       continue;
     }
 
+    /*
+     * 生产防线：区分“瞬时资源紧张”与“监听句柄不可恢复故障”
+     * - 句柄满 / 内存临时吃紧：打告警并退避 1 秒，防止单核 CPU 100% 空转刷爆日志；
+     *   sleep(1) 期间按 Ctrl+C 也会被立刻打断退出，不阻塞停机。
+     * - 监听句柄损坏（EBADF/EINVAL 等）：继续重试毫无意义，记录致命错误并退出。
+     */
+    if (st == NET_ERR_SYS &&
+        (errno == EMFILE || errno == ENFILE ||
+         errno == ENOMEM || errno == ENOBUFS ||
+         errno == EAGAIN || errno == EWOULDBLOCK))
+    {
+      fprintf(stderr,
+              "[WARN] net_accept transient error (%s): %s, backing off 1s\n",
+              net_status_str(st),
+              strerror(errno));
+      sleep(1);
+      continue;
+    }
+
     fprintf(stderr,
-            "[WARN] net_accept failed (%s): %s\n",
+            "[ERR] net_accept fatal error (%s): %s, stopping receiver\n",
             net_status_str(st),
             strerror(errno));
+    exit_code = EXIT_FAILURE;
+    break;
+  
   }
 
   printf("\n[MAIN] shutting down receiver cleanly...\n");
   net_listener_close(&listener);
 
-  return EXIT_SUCCESS;
+  return exit_code;
 }
 

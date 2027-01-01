@@ -490,6 +490,7 @@ net_send_all(net_conn_t *conn,
 
       if (errno == EAGAIN || errno == EWOULDBLOCK)
       {
+        errno = ETIMEDOUT;
         return NET_ERR_TIMEOUT;
       }
 
@@ -551,6 +552,7 @@ net_recv_some(net_conn_t *conn,
     if (errno == EAGAIN || errno == EWOULDBLOCK)
     {
       /* 触发了 SO_RCVTIMEO，通知上层踢掉僵尸连接 */
+      errno = ETIMEDOUT;
       return NET_ERR_TIMEOUT;
     }
 
@@ -595,6 +597,7 @@ net_recv_exact(net_conn_t *conn,
 
       if (errno == EAGAIN || errno == EWOULDBLOCK)
       {
+        errno = ETIMEDOUT;
         return NET_ERR_TIMEOUT;
       }
 

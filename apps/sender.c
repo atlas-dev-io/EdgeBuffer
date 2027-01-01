@@ -25,8 +25,6 @@
 #define RCV_TIMEOUT_MS        5000U  /* 为 V2 协议等待服务端 ACK 预留读超时 */
 #define SAMPLE_INTERVAL_SEC   1U     /* 模拟采样周期：1 秒/条 */
 
-#define MSG_UNSEND 0
-#define MSG_SEND_SUCCESS 1
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -170,7 +168,7 @@ main(int argc, char *argv[])
     cache_enabled = false;
   }
 
-  net_conn_t conn =NET_CONN_INIT;
+  net_conn_t conn = NET_CONN_INIT;
 	char buf[128] = {0};
   // Simulated data
   int msg_id = 0;
@@ -190,16 +188,16 @@ main(int argc, char *argv[])
     }
 
     size_t buf_len = (size_t)n;
-    int send_ok = false;
+    bool send_ok = false;
 
 
     /* 步骤 A：断线则发起带超时的非阻塞重连 */
     if(!net_conn_is_open(&conn))
     {
       net_status_t cst = net_connect(&conn,
-                                   conn.peer_ip,
-                                   conn.peer_port,
-                                   CONNECT_TIMEOUT_MS);
+                                     server_ip,
+                                     port,
+                                     CONNECT_TIMEOUT_MS);
       if(cst == NET_OK)
       {
         printf("[NET] connected to %s:%u\n",
