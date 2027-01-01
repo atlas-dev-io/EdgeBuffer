@@ -12,7 +12,7 @@
 #include <sys/types.h>
 
 
-#include "../include/cache.h"
+#include "cache.h"
 
 
 #define CACHE_DATA_FILE "queue.dat"
@@ -22,6 +22,7 @@
 
 
 /**********************************Internal static helper function**************************************/
+
 static
 void
 close_write_fd(cache_ctx_t *ctx)
